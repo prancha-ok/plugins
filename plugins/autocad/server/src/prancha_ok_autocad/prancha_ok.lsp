@@ -54,7 +54,7 @@
 ;;; pessoa pede) e no dicionário PRANCHAOK (vínculo com o projeto). Nunca apaga nem
 ;;; altera o que o arquiteto desenhou.
 
-(setq *pok-versao* "0.7.2")
+(setq *pok-versao* "0.7.3")
 (setq *pok-camada* "PRANCHAOK-PARECER")
 (setq *pok-codificacao* nil)
 

@@ -26,6 +26,7 @@ from . import (
     tabela,
     terreno,
 )
+from .acoes_do_parecer import pode
 from .autocad import AutocadIndisponivel
 from .backend import ErroBackend, NaoConectado
 from .desenho import (
@@ -581,7 +582,7 @@ def _do_responsavel(p: dict, itens: list[dict]) -> dict | None:
 
 def _com_tabela(p: dict, contagem: dict) -> dict:
     """{"tabela": ...} do parecer pronto, para o chat mostrar como veio (DAV-16); processando ou falhou, nada."""
-    if p.get("status") not in _PRONTOS:
+    if not pode("tabela", p.get("status")):
         return {}
     return {"tabela": tabela.do_parecer(p, contagem, SITUACAO.get(p["status"], p["status"]))}
 
@@ -751,17 +752,17 @@ def _esperar(parecer_id: str, ate: float) -> dict:
     while True:
         p = backend.parecer(parecer_id)
         resta = ate - _relogio()
-        if p["status"] != "processando" or resta <= 0:
+        if not pode("esperar", p["status"]) or resta <= 0:
             return p
         _dormir(min(intervalo, resta))
         intervalo = min(intervalo + INTERVALO_PASSO_S, INTERVALO_MAXIMO_S)
 
 
 def _com_espera(p: dict, detalhe: bool) -> dict:
-    if p["status"] == "aguardando_medidas":
+    if pode("confirmar_previa", p["status"]):
         return _previa(p)
     resumo = _resumo(p, detalhe)
-    if p["status"] == "processando":
+    if pode("esperar", p["status"]):
         resumo["mensagem"] = ("Ainda processando (costuma levar de 20 s a 2 min). Chame `ver_parecer` com "
                               "aguardar=true.")
     return resumo
@@ -775,18 +776,11 @@ def _tipo_do_desenho(arquivo: Path) -> str:
     return tipo
 
 
-# O parecer que já tem itens para marcar (processando, falhou e recusado não têm).
-_PRONTOS = ("aprovado", "pendente", "em_revisao")
-
-
-def _deve_marcar(status: str, marcar: bool) -> bool:
-    return marcar and status in _PRONTOS
-
-
 # O último parecer que este conector marcou no desenho e em qual desenho (D31=a): o `ver_parecer(aguardar=true)` marca
 # o parecer pronto que ainda não foi marcado, uma vez só. Em memória do processo: um conector novo (reiniciado) marca de
 # novo, o que só repõe as mesmas marcas (o `marcar_parecer` apaga as anteriores antes). Esquece quando as marcas saem
-# (`limpar_marcas`, as letras do terreno), quando o vínculo muda e quando o desenho aberto é outro.
+# (`limpar_marcas`, as letras do terreno, o `marcar_parecer` que apaga e não termina), quando o vínculo muda e quando o
+# desenho aberto é outro. Só se grava depois da marcação inteira, de um parecer pronto (acoes_do_parecer.py).
 _ultimo_marcado: dict | None = None
 
 
@@ -811,7 +805,7 @@ def _com_marcas(resumo: dict, parecer_id: str, status: str, marcar: bool) -> dic
     """O parecer pronto já vai para o desenho (item 1 das observações de 02/10/2026: "automaticamente
     os erros, dúvidas, conferir à mão [...] apontados como nuvem"). Falha ao marcar não desfaz o
     parecer: vai como aviso."""
-    if not _deve_marcar(status, marcar):
+    if not (marcar and pode("marcar", status)):
         return resumo
     marcado = marcar_parecer(parecer_id)
     if not marcado.get("ok"):
@@ -995,7 +989,7 @@ def enviar_prancha(projeto_id: str | None = None, compartilhar_prancha: bool = F
         _lembrar_parecer(aberto["parecerId"], {"projetoId": projeto, "projeto": nome, "arquivo": desenho["arquivo"]})
         _lembrar_vinculo(desenho["arquivo"], projeto, nome)
         lido = _esperar(aberto["parecerId"], ate)
-        if lido["status"] == "aguardando_medidas":
+        if pode("confirmar_previa", lido["status"]):
             previa = lido.get("previa") or {}
             no_desenho = lido.get("terrenoNoDesenho")
             terreno_aberto = bool(no_desenho) and not no_desenho.get("conferido")
@@ -1032,7 +1026,7 @@ def confirmar_previa(valores: dict[str, float] | None = None, respostas: dict[st
     try:
         pid = _parecer_id(parecer_id)
         antes = backend.parecer(pid)
-        if antes["status"] != "aguardando_medidas":
+        if not pode("confirmar_previa", antes["status"]):
             return {"ok": False, "erro": "Este parecer não está esperando a conferência: veja com `ver_parecer`."}
         # Só as medidas que a prévia ainda pede: o terreno conferido nesse meio tempo (conferir_terreno) tira a área e a
         # testada da lista, e mandá-las faria o backend recusar a confirmação inteira.
@@ -1122,7 +1116,7 @@ def rever_medidas(valores: dict[str, float] | None = None, respostas: dict[str, 
     try:
         pid = _parecer_id(parecer_id)
         antes = backend.parecer(pid)
-        if antes["status"] not in _PRONTOS:
+        if not pode("rever_medidas", antes["status"]):
             return {"ok": False, "erro": "Só depois do parecer pronto (antes dele, use confirmar_previa)."}
         conferencia = antes.get("conferencia")
         if not conferencia:
@@ -1959,6 +1953,8 @@ def responder_itens(respostas: dict[str, str | float] | None = None, dispensas: 
         if (base := backend.parecer(pid))["status"] == "recusado":
             return {**_recusa(base), "ok": False,
                     "erro": "Prancha não reconhecida: não há dúvidas para responder. Envie a prancha certa."}
+        if not pode("responder_itens", base["status"]):
+            return _ainda_sem_resultado(base, "não há dúvidas para responder")
         novo = backend.responder(pid, respostas or {}, dispensas or [])
         ate = _prazo_do_parecer()
         _lembrar_parecer(novo["parecerId"], _origem_do_parecer(pid))
@@ -1987,6 +1983,21 @@ def _nada_a_marcar(p: dict) -> dict:
     return {"ok": False, "recusada": True, "motivosRecusa": _motivos_recusa(p),
             "erro": "Esta prancha não foi reconhecida pelo Prancha Ok, então não há itens para marcar (o desenho "
                     "não foi alterado). Veja em motivosRecusa o que faltou."}
+
+
+def _ainda_sem_resultado(p: dict, o_que: str) -> dict:
+    """Parecer sem resultado do motor (processando, esperando a prévia, falhou): nada se faz, e o desenho não é tocado
+    (as marcas e as letras do terreno de antes ficam como estão)."""
+    status = p.get("status")
+    if pode("esperar", status):
+        depois = "Chame `ver_parecer` com aguardar=true: pronto, ele já marca no desenho."
+    elif pode("confirmar_previa", status):
+        depois = "Confira a prévia com a pessoa e chame `confirmar_previa`: pronto, o parecer já vai marcado."
+    else:
+        depois = "Envie a prancha de novo com `enviar_prancha`."
+    return {"ok": False, "semResultado": True, "situacao": SITUACAO.get(status, status),
+            "erro": f"O parecer ainda não tem resultado ({SITUACAO.get(status, status)}): {o_que}, e o desenho não "
+                    f"foi alterado. {depois}"}
 
 
 def _situacoes(incluir_duvidas: bool, incluir_conferir: bool) -> tuple[str, ...]:
@@ -2049,18 +2060,26 @@ def marcar_parecer(parecer_id: str | None = None, incluir_duvidas: bool = True, 
     folha) e a `tabela` do parecer em markdown (os números são os das nuvens): mostre-a como veio. O envio, a prévia e
     as respostas já marcam: chame esta só quando a pessoa pedir para marcar de novo. Só marca o parecer do desenho
     aberto (o arquivo de onde foi enviado, com o mesmo projeto vinculado; sem isso, o nome da prancha do parecer): com
-    outro desenho aberto, não toca em nada e devolve `desenhoNaoConfere` com o porquê, para dizer à pessoa."""
+    outro desenho aberto, não toca em nada e devolve `desenhoNaoConfere` com o porquê, para dizer à pessoa. Parecer
+    ainda sem resultado (processando, prévia esperando, falhou): também não toca em nada e devolve `semResultado`."""
     global _ultimo_marcado
     try:
         pid = _parecer_id(parecer_id)
         p = marcas.com_lugar_medido(backend.parecer(pid), _medidas_do_parecer(pid))
         if p["status"] == "recusado":
             return _nada_a_marcar(p)
+        # Sem resultado (processando, prévia, falhou), nada se apaga: as marcas e as letras do terreno ficam, e o
+        # `ver_parecer(aguardar=true)` marca quando ficar pronto.
+        if not pode("marcar", p["status"]):
+            return _ainda_sem_resultado(p, "não há itens para marcar")
         # O parecer é do desenho aberto? Sem casar, nada se toca: as marcas dele (e as de antes) ficam como estão.
         if motivo := _motivo_do_desenho(pid, p):
             return {"ok": False, "desenhoNaoConfere": True, "erro": motivo}
         aberto = autocad.info()
         linhas = marcas.linhas_apresentadas(p, _situacoes(incluir_duvidas, incluir_conferir))
+        # Daqui em diante o desenho muda: até a marcação terminar inteira, este parecer não conta como marcado (uma
+        # falha no meio deixa a camada vazia ou pela metade, e o próximo `ver_parecer(aguardar=true)` marca de novo).
+        _ultimo_marcado = None
         autocad.limpar()
         marcados, faltas = _marcar_no_desenho(linhas, p)
         if quadro:
@@ -2108,6 +2127,8 @@ def ir_para_item(item: int, parecer_id: str | None = None) -> dict:
         p = marcas.com_lugar_medido(backend.parecer(pid), _medidas_do_parecer(pid))
         if p["status"] == "recusado":
             return _nada_a_marcar(p)
+        if not pode("ir_para_item", p["status"]):
+            return _ainda_sem_resultado(p, "não há itens para mostrar")
         if motivo := _motivo_do_desenho(pid, p, desenho_do_parecer.DEPOIS_IR):
             return {"ok": False, "desenhoNaoConfere": True, "erro": motivo}
         escolhido = next((i for i in p["itens"] if i["ordem"] + 1 == item), None)

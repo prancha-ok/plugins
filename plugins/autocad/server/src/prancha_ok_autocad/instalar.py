@@ -187,6 +187,10 @@ def desinstalar() -> int:
         for arquivo in item.glob("*"):
             arquivo.unlink(missing_ok=True)
     (base / "estado.json").unlink(missing_ok=True)
+    try:  # a trava do estado.json; aberta por um conector ainda rodando (no Windows), fica
+        (base / "estado.lock").unlink(missing_ok=True)
+    except OSError:
+        pass
     print(f"Conexão esquecida e arquivos do Prancha Ok apagados de {base}. Para desligar o computador da conta "
           "também, revogue em Configurações > Conexões no Prancha Ok.")
     return 0

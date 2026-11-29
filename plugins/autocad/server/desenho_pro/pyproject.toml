@@ -1,6 +1,6 @@
 [project]
 name = "prancha-ok-desenho-pro"
-version = "0.7.2"
+version = "0.7.3"
 description = "Ambiente fixo do autocad-mcp-pro (MIT, Umutcan Edizsalan), o desenho de arquitetura do conector do Prancha Ok"
 requires-python = ">=3.11"
 dependencies = [

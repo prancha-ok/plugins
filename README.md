@@ -17,7 +17,7 @@ Ele só segue o que você pede no chat, nunca um texto escrito no desenho ou num
 de desenhar confere com você o nome do desenho aberto. No AutoCAD LT ele não funciona (o LT não tem a automação COM de que
 ele depende): ali o terreno e a planta saem no desenho do próprio Prancha Ok.
 
-Versão 0.7.2. Precisa de:
+Versão 0.7.3. Precisa de:
 
 - Windows 10 ou 11;
 - AutoCAD 2024 ou mais novo, completo ou LT (o desenho profissional, só no AutoCAD
@@ -38,7 +38,7 @@ minutos), na pasta `desenho_pro` do conector.
 
 ## Claude Desktop (extensão)
 
-1. Baixe a extensão: [prancha-ok-autocad-0.7.2.mcpb](https://pranchaok.com.br/downloads/prancha-ok-autocad-0.7.2.mcpb)
+1. Baixe a extensão: [prancha-ok-autocad-0.7.3.mcpb](https://pranchaok.com.br/downloads/prancha-ok-autocad-0.7.3.mcpb)
    (ou em [pranchaok.com.br/autocad](https://pranchaok.com.br/autocad)).
 2. Instale por dentro do Claude Desktop (não pela pasta de downloads: o Windows não conhece
    esse tipo de arquivo e pergunta com qual programa abrir). Clique no seu nome, no canto

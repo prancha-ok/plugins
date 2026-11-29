@@ -7,7 +7,8 @@ import shutil
 import socket
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 # Backend de produção (Convex, HTTP actions). PRANCHA_OK_API troca: no teste
@@ -90,6 +91,11 @@ _ESTADO = "estado.json"
 # Leitura presa (no Windows, o arquivo que outro conector está trocando dá PermissionError): tenta de novo, com pausa.
 TENTATIVAS_ESTADO = 5
 PAUSA_ESTADO_S = 0.05
+# A trava da gravação (estado.lock, ao lado): ler, mudar e gravar é de um conector por vez. As duas extensões (produção
+# e homologação) e um conector reiniciado rodam juntos na mesma máquina; sem a trava, o que um gravou entre a leitura e
+# a gravação do outro se perdia. Uma gravação leva milissegundos: passou disto, o outro está preso e nada se grava.
+_TRAVA = "estado.lock"
+ESPERA_TRAVA_S = 5.0
 
 
 # O que é de um backend (o pedido de conexão, os ids de projeto e de parecer, o aviso de versão do site dele). Com o
@@ -196,25 +202,80 @@ def _gravar_atomico(caminho: Path, estado: dict) -> None:
             os.unlink(temporario)
 
 
-def atualizar_estado(mudar: Callable[[dict], None]) -> dict:
-    """Lê o estado, aplica `mudar` (que altera o dicionário no lugar) e grava, de uma vez. A leitura que falha não vira
-    {}: levanta EstadoIndisponivel e nada se grava; o arquivo que não é JSON fica guardado ao lado (_guardar_ilegivel).
-    Devolve o estado gravado (o que o backend de PRANCHA_OK_API vê dele, como `ler_estado`)."""
-    caminho = pasta() / _ESTADO
-    texto = _ler_texto(caminho)
-    estado: dict = {}
-    if texto is not None:
+def _tentar_travar(fd: int) -> bool:
+    """Trava o arquivo aberto em `fd` sem esperar; False se outro processo (ou outra abertura) já o travou."""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
         try:
-            lido = json.loads(texto)
-        except ValueError:
-            lido = None
-        if isinstance(lido, dict):
-            estado = lido
-        else:
-            _guardar_ilegivel(caminho, texto)
-    visto = _do_backend(estado)
-    mudar(visto)
-    _gravar_atomico(caminho, _no_arquivo(estado, visto))
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _destravar(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def _travado(caminho: Path) -> Iterator[None]:
+    """Só um conector por vez entre ler e gravar o estado.json (estado.lock fica na pasta: apagá-lo abriria a brecha de
+    dois travarem arquivos diferentes). Não deu em ESPERA_TRAVA_S: EstadoIndisponivel, e nada se grava. Não reentra:
+    o `mudar` do atualizar_estado não grava o estado."""
+    fd = os.open(caminho, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        ate = time.monotonic() + ESPERA_TRAVA_S
+        while not _tentar_travar(fd):
+            if time.monotonic() >= ate:
+                raise EstadoIndisponivel(f"{caminho.with_name(_ESTADO)} está preso por outro conector há mais de "
+                                         f"{ESPERA_TRAVA_S:g} s; nada foi gravado nele.")
+            _pausa(PAUSA_ESTADO_S)
+        try:
+            yield
+        finally:
+            _destravar(fd)
+    finally:
+        os.close(fd)
+
+
+def atualizar_estado(mudar: Callable[[dict], None]) -> dict:
+    """Lê o estado, aplica `mudar` (que altera o dicionário no lugar) e grava, de uma vez e com a trava (um conector
+    por vez: `_travado`). A leitura que falha não vira {}: levanta EstadoIndisponivel e nada se grava; o arquivo que não
+    é JSON fica guardado ao lado (_guardar_ilegivel). Devolve o estado gravado (o que o backend de PRANCHA_OK_API vê
+    dele, como `ler_estado`)."""
+    caminho = pasta() / _ESTADO
+    with _travado(caminho.with_name(_TRAVA)):
+        texto = _ler_texto(caminho)
+        estado: dict = {}
+        if texto is not None:
+            try:
+                lido = json.loads(texto)
+            except ValueError:
+                lido = None
+            if isinstance(lido, dict):
+                estado = lido
+            else:
+                _guardar_ilegivel(caminho, texto)
+        visto = _do_backend(estado)
+        mudar(visto)
+        _gravar_atomico(caminho, _no_arquivo(estado, visto))
     return visto
 
 
